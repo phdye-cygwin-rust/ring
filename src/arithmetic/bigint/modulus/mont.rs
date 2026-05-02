@@ -139,6 +139,10 @@ impl ValidatedInput<'_> {
                 let n0_placeholder: &mut [Limb; N0::LIMBS_USED] = n0_placeholder
                     .try_into()
                     .unwrap_or_else(|TryFromSliceError { .. }| unreachable!());
+                let _num_limbs = out
+                    .write_iter(iter::once(limb::limb_from_usize(self.limbs().len())))
+                    .src_empty()?
+                    .into_written();
                 let value = out.write_iter(self.limbs()).src_empty()?.into_written();
                 let value = Value::<M>::from_limbs_unchecked_less_safe(value);
                 N0::write_into(n0_placeholder, value.limbs());
@@ -239,11 +243,19 @@ impl<'a, M: PublicModulus, E> IntoMont<'a, M, E> {
 }
 
 // See the invariant of `Mont::storage`.
-const MONT_PREFIX_LEN: usize = N0::LIMBS_USED;
+const MONT_PREFIX_LEN: usize = N0::LIMBS_USED + 1;
 
 pub struct Mont<'a, M> {
     // Invariant: Contains `N0::LIMBS_USED` limbs containing the value
-    // `Self::n0()` followed by the limbs of `Self::limbs()`.
+    // `Self::n0()` followed by one limb containing the length of
+    // `Self::limbs()`, followed by the limbs of `Self::limbs()`.
+    //
+    // When `N0::LIMBS_USED` is 1 on a 64-bit target, the prefix will be
+    // 128 bits, so if `storage` is 128-bit aligned then the value limbs
+    // will be too. XXX: On 32-bit x86, the alignment will be off because
+    // `N0::LIMBS_USED` is 2. TODO: Does this affect performance at all?;
+    // we make no effort to align the storage but the allocator is likely
+    // to align it to 128 bits.
     storage: &'a [Limb],
     m: PhantomData<M>,
     cpu_features: cpu::Features,
@@ -265,7 +277,7 @@ impl<'a, M> Mont<'a, M> {
 impl<'storage, M> Mont<'storage, M> {
     #[inline]
     pub(in super::super) fn limbs(&self) -> &[Limb] {
-        let (_n0, value) = self
+        let (_n0_num_limbs, value) = self
             .storage
             .split_first_chunk::<{ MONT_PREFIX_LEN }>()
             .unwrap_or_else(|| unreachable!());
