@@ -18,7 +18,7 @@ use crate::polyfill::prelude::*;
 use super::{
     super::{
         super::montgomery::{RR, RRR, Unencoded},
-        N0, One, OversizedUninit, PublicModulus, elem,
+        MAX_LIMBS, N0, One, PublicModulus, elem,
         modulus::value::Value,
     },
     ValidatedInput,
@@ -34,7 +34,7 @@ use crate::{
         usize_from_u32,
     },
 };
-use core::{marker::PhantomData, num::NonZero};
+use core::{marker::PhantomData, mem::MaybeUninit, num::NonZero};
 
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;
@@ -82,6 +82,14 @@ impl<M, E> BoxedIntoMont<M, E> {
     }
 }
 
+pub struct OversizedUninit([MaybeUninit<Limb>; 2 * MAX_LIMBS]);
+
+impl OversizedUninit {
+    pub const fn new() -> Self {
+        Self([const { MaybeUninit::uninit() }; 2 * MAX_LIMBS])
+    }
+}
+
 impl ValidatedInput<'_> {
     #[cfg(feature = "alloc")]
     pub(crate) fn build_boxed_into_mont<M>(&self, cpu: cpu::Features) -> BoxedIntoMont<M, RR> {
@@ -111,11 +119,14 @@ impl ValidatedInput<'_> {
 
     pub(crate) fn build_into_mont<'o, M>(
         &self,
-        uninit: &'o mut OversizedUninit<2>,
+        uninit: &'o mut OversizedUninit,
         cpu: cpu::Features,
     ) -> IntoMont<'o, M, RR> {
-        self.write_into_mont(&mut uninit.as_uninit_whole().into_cursor(), cpu)
-            .unwrap_or_else(|LenMismatchError { .. }| unreachable!())
+        self.write_into_mont(
+            &mut Uninit::from(uninit.0.as_mut_slice()).into_cursor(),
+            cpu,
+        )
+        .unwrap_or_else(|LenMismatchError { .. }| unreachable!())
     }
 
     fn write_into_mont<'o, M>(
@@ -184,7 +195,7 @@ impl<'a, M, E> IntoMont<'a, M, E> {
 
     pub fn to_elem<'l, L>(
         &self,
-        out: &'l mut OversizedUninit<1>,
+        out: &'l mut elem::OversizedUninit,
         l: &Mont<L>,
     ) -> Result<elem::Mut<'l, L, Unencoded>, error::Unspecified> {
         let limbs = out
